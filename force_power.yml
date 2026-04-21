@@ -1,0 +1,76 @@
+---
+- name: Configure Intel CPU power settings service
+  hosts: all
+  become: true
+
+  tasks:
+    - name: Install msr-tools
+      ansible.builtin.command:
+        cmd: pacman -S --noconfirm msr-tools
+        creates: /usr/bin/rdmsr
+
+    - name: Deploy power settings script
+      copy:
+        dest: /usr/local/bin/force-power.sh
+        owner: root
+        group: root
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          set -euo pipefail
+
+          modprobe msr
+          wrmsr 0x1A0 0x850089
+          wrmsr 0x1FC "$(printf '0x%x' "$(( 0x$(rdmsr 0x1FC) & 0xFFFFFFFE ))")"
+          echo 0 | tee /sys/devices/system/cpu/intel_pstate/no_turbo
+
+    - name: Deploy systemd service unit
+      copy:
+        dest: /etc/systemd/system/force-power.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Disable HWP and turbo boost via MSR
+          DefaultDependencies=no
+          After=local-fs.target
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/usr/local/bin/force-power.sh
+
+          # Disable all sandboxing/isolation
+          PrivateTmp=no
+          PrivateDevices=no
+          PrivateNetwork=no
+          PrivateUsers=no
+          ProtectSystem=no
+          ProtectHome=no
+          ProtectKernelTunables=no
+          ProtectKernelModules=no
+          ProtectKernelLogs=no
+          ProtectControlGroups=no
+          NoNewPrivileges=no
+          RestrictNamespaces=no
+          LockPersonality=no
+          MemoryDenyWriteExecute=no
+          RestrictRealtime=no
+          RestrictSUIDSGID=no
+
+          [Install]
+          WantedBy=sysinit.target
+      notify: Reload systemd daemon
+
+    - name: Enable and start force-power service
+      systemd:
+        name: force-power.service
+        enabled: true
+        state: started
+        daemon_reload: true
+
+  handlers:
+    - name: Reload systemd daemon
+      systemd:
+        daemon_reload: true
